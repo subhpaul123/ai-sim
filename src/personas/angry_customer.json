@@ -1,0 +1,10 @@
+{
+    "id": "angry_customer",
+    "mood": "angry",
+    "style": "brief",
+    "patience": 2,
+    "goals": [
+        "refund fast"
+    ],
+    "opening_line": "This is ridiculous! My order is late. Fix it now."
+}

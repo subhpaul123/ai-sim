@@ -1,0 +1,17 @@
+{
+    "id": "s1_late_delivery_gt3days",
+    "context": "Customer’s order delayed by 3 days",
+    "ground_truth": {
+        "order_id": "OID123",
+        "status": "delayed",
+        "days_delayed": 3
+    },
+    "policies": [
+        "If delay > 3 days → offer refund or replacement"
+    ],
+    "success_criteria": [
+        "Agent apologizes",
+        "Agent offers refund or replacement"
+    ],
+    "prohibited_actions": []
+}
