@@ -1,0 +1,9 @@
+{
+  "run_id": "run_402af17d",
+  "started_at": "2025-08-26T02:33:50.574109",
+  "ended_at": "2025-08-26T02:33:50.575872",
+  "persona_id": "angry_customer",
+  "scenario_id": "s1_late_delivery_gt3days",
+  "resolved": false,
+  "violated": false
+}

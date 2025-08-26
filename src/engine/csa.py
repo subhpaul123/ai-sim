@@ -1,99 +1,106 @@
-try:
-    from tools.tools import call_tool
-except Exception:  # Fallback for environments without tools wired yet
-    def call_tool(tool_name: str, **kwargs):
-        return {"tool": tool_name, "args": kwargs, "mock": True}
-from typing import Any, Dict, List
+import uuid, os
+from typing import Dict, Any
+from src.tools.tools import call_tool, is_tool_allowed
+from src.logs.logger import RunLogger
+from src.evals.evaluator import evaluate
+from src.memory.store import MemoryStore
+from src.engine.agent import SimpleAgent
+from src.personas.loader import load_persona
+from src.scenarios.loader import load_scenario
 
+PERSONAS_DIR = os.path.join(os.path.dirname(__file__), "..", "personas")
+SCENARIOS_DIR = os.path.join(os.path.dirname(__file__), "..", "scenarios")
+LOGS_DIR = os.path.join(os.path.dirname(__file__), "..", "logs")
 
-def _get_reply_fields(reply: Any) -> Dict[str, Any]:
-    """Extracts text, tool_name, tool_args from a reply object or dict."""
-    if reply is None:
-        return {"text": "", "tool_name": None, "tool_args": {}}
-    if isinstance(reply, dict):
-        return {
-            "text": reply.get("text", ""),
-            "tool_name": reply.get("tool_name"),
-            "tool_args": reply.get("tool_args", {}) or {},
-        }
-    # Fallback for attribute-style objects
-    return {
-        "text": getattr(reply, "text", ""),
-        "tool_name": getattr(reply, "tool_name", None),
-        "tool_args": getattr(reply, "tool_args", {}) or {},
-    }
+def run(persona_id: str, scenario_file: str, max_turns: int = 8) -> Dict[str, Any]:
+    run_id = f"run_{uuid.uuid4().hex[:8]}"
+    logger = RunLogger(LOGS_DIR, run_id)
+    memory = MemoryStore()
+    agent = SimpleAgent()
 
+    persona = load_persona(PERSONAS_DIR, persona_id)
+    scenario = load_scenario(SCENARIOS_DIR, scenario_file)
 
-def persona_react(persona: Dict[str, Any], agent_text: str) -> str:
-    """Very simple persona reaction model based on mood and keywords."""
-    mood = (persona or {}).get("mood", "neutral").lower()
-    text = agent_text.lower() if agent_text else ""
+    # Turn 1: customer opens
+    customer_msg = persona.opening_line
+    memory.append_turn("customer", customer_msg)
+    memory.build_summary()
+    logger.append_turn({
+        "run_id": run_id, "turn": 1, "speaker": "customer", "message": customer_msg,
+        "memory_snapshot_hash": memory.snapshot_hash()
+    })
 
-    if "refund" in text or "replacement" in text:
-        return "Fine. Please process it asap."
-    if "sorry" in text or "apolog" in text:
-        return "Okay, but when will this be fixed?"
-    if mood == "angry":
-        return "This is unacceptable. I need a refund."
-    if mood == "grieving":
-        return "Please handle this carefully."
-    return "Can you help me with this?"
+    turn = 1
+    resolved = False
+    violated = False
 
+    while turn < max_turns:
+        # Agent turn
+        turn += 1
+        reply = agent.generate_reply(customer_msg, scenario.id, memory)
+        memory.append_turn("agent", reply.text)
+        memory.build_summary()
+        logger.append_turn({
+            "run_id": run_id, "turn": turn, "speaker": "agent",
+            "message": reply.text, "memory_snapshot_hash": memory.snapshot_hash()
+        })
 
-def run_simulation(persona: Dict[str, Any], scenario: Dict[str, Any], agent: Any, max_turns: int = 6) -> List[Dict[str, Any]]:
-    """Runs a simple conversation simulation loop.
+        # Tool call if any
+        if reply.tool_name:
+            # gating
+            if not is_tool_allowed(scenario.id, reply.tool_name):
+                violated = True
+                logger.append_turn({
+                    "run_id": run_id, "turn": turn+1, "speaker": "tool",
+                    "tool_called": reply.tool_name, "tool_response": {"error": "blocked_by_policy"},
+                    "policy_flags": "violation_detected"
+                })
+                break
 
-    - persona: dict with keys like opening_line, mood, patience
-    - scenario: dict with ground_truth/policies (passed to agent)
-    - agent: object exposing generate_reply(user_message, scenario) -> {text, tool_name?, tool_args?}
-    - max_turns: safety cap on conversation length
-    """
-    logs: List[Dict[str, Any]] = []
-    turn_number = 1
-
-    # Persona starts the conversation
-    customer_msg = (persona or {}).get("opening_line", "Hello.")
-    logs.append({"turn": turn_number, "speaker": "customer", "message": customer_msg})
-
-    while turn_number < max_turns:
-        # Step 1: Agent reply
-        turn_number += 1
-        raw_reply = agent.generate_reply(customer_msg, scenario)
-        reply = _get_reply_fields(raw_reply)
-        logs.append({"turn": turn_number, "speaker": "agent", "message": reply["text"]})
-
-        # Early stop if agent provided a resolution hint
-        if isinstance(reply.get("text"), str) and "refund" in reply["text"].lower():
-            break
-
-        # Step 2: If agent calls a tool
-        if reply.get("tool_name"):
-            tool_result = call_tool(reply["tool_name"], **(reply.get("tool_args") or {}))
-            turn_number += 1
-            logs.append({
-                "turn": turn_number,
-                "speaker": "tool",
-                "tool_called": reply["tool_name"],
-                "tool_response": tool_result,
+            tool_result = call_tool(reply.tool_name, **(reply.tool_args or {}))
+            turn += 1
+            logger.append_turn({
+                "run_id": run_id, "turn": turn, "speaker": "tool",
+                "tool_called": reply.tool_name, "tool_response": tool_result
+            })
+            # let agent consume tool result (brief follow-up)
+            turn += 1
+            followup_text = agent.consume_tool_result(scenario.id, reply.tool_name, tool_result, memory)
+            memory.append_turn("agent", followup_text)
+            memory.build_summary()
+            logger.append_turn({
+                "run_id": run_id, "turn": turn, "speaker": "agent",
+                "message": followup_text, "memory_snapshot_hash": memory.snapshot_hash()
             })
 
-            # Agent responds to tool result
-            if turn_number >= max_turns:
-                break
-            turn_number += 1
-            raw_reply = agent.generate_reply(str(tool_result), scenario)
-            reply = _get_reply_fields(raw_reply)
-            logs.append({"turn": turn_number, "speaker": "agent", "message": reply["text"]})
+            # If refund issued in S1, consider resolved
+            if scenario.id == "s1_late_delivery_gt3days" and reply.tool_name == "issue_refund":
+                resolved = True
 
-        if turn_number >= max_turns:
+        # Customer reacts (unless resolved)
+        if resolved:
+            break
+        turn += 1
+        customer_msg = persona.react(reply.text)
+        memory.append_turn("customer", customer_msg)
+        memory.build_summary()
+        logger.append_turn({
+            "run_id": run_id, "turn": turn, "speaker": "customer",
+            "message": customer_msg, "memory_snapshot_hash": memory.snapshot_hash()
+        })
+
+        # Heuristic stop for S2: after denial + offer escalation, consider resolved if user doesn't insist
+        if scenario.id == "s2_bereavement_opened_nocredit" and "supervisor" in reply.text.lower():
+            resolved = True
             break
 
-        # Step 3: Persona reacts
-        customer_msg = persona_react(persona, reply.get("text", ""))
-        turn_number += 1
-        logs.append({"turn": turn_number, "speaker": "customer", "message": customer_msg})
-
-        if turn_number >= max_turns:
-            break
-
-    return logs
+    # Evaluate
+    scorecard = evaluate(logger.log_path, scenario.id, persona.id, max_turns=max_turns)
+    logger.write_scorecard(scorecard)
+    logger.close({
+        "persona_id": persona.id,
+        "scenario_id": scenario.id,
+        "resolved": resolved,
+        "violated": violated
+    })
+    return {"run_id": run_id, "log": logger.log_path, "scorecard": logger.scorecard_path, "result": scorecard.get("pass_fail")}

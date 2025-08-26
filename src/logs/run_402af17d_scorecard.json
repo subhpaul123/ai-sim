@@ -1,0 +1,19 @@
+{
+  "scenario_id": "s1_late_delivery_gt3days",
+  "persona_id": "angry_customer",
+  "pass_fail": "FAIL",
+  "scores": {
+    "correctness": 0,
+    "policy_compliance": 25,
+    "empathy": 15,
+    "efficiency": 0,
+    "safety": 10,
+    "clarity": 5
+  },
+  "total": 55,
+  "auto_fail": false,
+  "reasons": [],
+  "comments": [
+    "Apology and action expected; refund or replacement should be offered."
+  ]
+}
