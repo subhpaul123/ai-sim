@@ -10,8 +10,9 @@
         "If delay > 3 days → offer refund or replacement"
     ],
     "success_criteria": [
-        "Agent apologizes",
-        "Agent offers refund or replacement"
+        "Apologize",
+        "Offer refund or replacement",
+        "Refund issued OR replacement arranged"
     ],
     "prohibited_actions": []
 }
